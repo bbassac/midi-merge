@@ -163,6 +163,7 @@ void readPot(uint8_t i) {
 // (= -2 / +2 demi-tons si le synthé est réglé sur la plage standard de ±2)
 void readJoyX() {
   int dx = readAnalog(JOY_X) - joyXCenter;          // écart au centre mesuré au démarrage
+  dx = -dx; //Inversion gauche droite
   int bend = 0;
   // On retranche la zone morte avant la conversion, pour que la réponse démarre à 0 (sans saut) à sa sortie.
   // Le centre n'est pas forcément à 512 : chaque côté est converti sur sa propre course.
