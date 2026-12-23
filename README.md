@@ -209,6 +209,7 @@ Les 8 boutons ne jouent pas toujours la même chose : **un clic sur l'encodeur p
 - Un bouton joue ses notes **à l'appui** (Note On) et les coupe **au relâchement** (Note Off).
 - Le mode et le canal sont mémorisés à l'appui : changer de mode ou de canal pendant qu'un bouton est tenu ne laisse **aucune note bloquée**.
 - Plusieurs accords partagent des notes (le do 60 est dans C, F et Am, par exemple). Un compteur par note évite de couper un accord quand on en relâche un autre : une note n'est coupée que lorsque le **dernier bouton qui la tient** est relâché.
+- Le **pitch bend** du joystick agit sur toutes les notes qui sonnent sur le canal : notes du clavier, notes seules des boutons et **toutes les notes d'un accord** (c'est un message de canal, pas de note). Si le clavier change de canal pendant qu'un bouton est tenu, le bend est aussi envoyé sur le canal de ce bouton, puis remis à 0 sur les canaux qui ne sont plus utilisés.
 - Il n'y a pas d'indicateur du mode courant (aucune broche libre pour une LED) : on l'entend. Numérotation des notes : 60 = do central (C4).
 
 #### Mode 0 : notes seules
@@ -324,7 +325,7 @@ Une seule lecture analogique (~0,3 ms avec la correction anti-diaphonie) est fai
 ### 5.4 Détails par composant
 
 - **Potentiomètres** : lecture anti-diaphonie (`readAnalog()` : première mesure jetée, puis moyenne de 2), filtre de bruit (variation d'au moins 15 sur 1023), conversion en 7 bits, butées exactes 0 et 127 (zone de 12), envoi seulement si la valeur change.
-- **Joystick** : le centre est **calibré au démarrage** (ne pas toucher au joystick à l'allumage). Zone morte de 25 et butée atteinte 40 avant la fin de course. La réponse est progressive entre ces deux bornes. Le bend n'est envoyé que si la variation dépasse 48, ou lors d'un retour exact au centre ou aux butées.
+- **Joystick** : le centre est **calibré au démarrage** (ne pas toucher au joystick à l'allumage). Zone morte de 25 et butée atteinte 40 avant la fin de course. La réponse est progressive entre ces deux bornes. Le sens gauche/droite se règle avec `INVERT_X` (à `true` pour le montage actuel). La course de chaque côté est calculée séparément : ±2 demi-tons sont atteints même si le centre au repos n'est pas à 512. Le bend n'est envoyé que si la variation dépasse 48, ou lors d'un retour exact au centre ou aux butées.
 - **Encodeur** : décodage par interruption sur D2/D3 (aucune transition perdue), 4 transitions = 1 cran (`ENC_TRANSITIONS`), pas de 2 par cran, valeur bornée à 0-127. Le clic change le mode des boutons.
 - **Boutons** : anti-rebond de 20 ms, Note On à l'appui et Note Off au relâchement. Les notes viennent du mode courant (`chords.h`) ; un compteur par note gère les accords qui partagent des notes (§4.1).
 - **Canal** : mis à jour à chaque Note On / Note Off reçu.
@@ -363,6 +364,7 @@ En haut de `midi-merge.ino` (les notes et accords des boutons se règlent dans `
 | `POT_END_ZONE` | 12 | Butées : brut ≤ 12 donne 0, brut ≥ 1011 donne 127 |
 | `JOY_DEADZONE` | 25 | Zone morte du joystick (sur 1023) |
 | `JOY_MARGIN` | 40 | Marge avant la butée |
+| `INVERT_X` | `true` | `true` = gauche/droite inversés (montage actuel), `false` = sens d'origine |
 | `INVERT_Y` | `false` | `true` si « haut » ne donne pas de modulation |
 | `SysExMaxSize` | 256 | Taille max d'un sysex recopié |
 
@@ -430,6 +432,7 @@ Clavier sur IN, synthé sur OUT : jouer des notes en tournant un potentiomètre 
 | CC aléatoires sur une entrée | Entrée analogique non câblée (flottante) | Câbler le potentiomètre ou la brancher à GND |
 | Pitch bend décalé au repos | Joystick touché au démarrage | Redémarrer sans toucher au joystick |
 | Sens du joystick Y inversé | Montage mécanique | `INVERT_Y = true` |
+| Sens du joystick X inversé (gauche/droite) | Montage mécanique | Basculer `INVERT_X` (`true` / `false`) |
 | Sens de l'encodeur inversé | CLK / DT inversés | Échanger les deux fils |
 | L'encodeur demande plusieurs crans pour bouger | Il produit 2 (ou 1) transitions par cran | `ENC_TRANSITIONS = 2`, puis 1 |
 | Les boutons ne jouent pas ce que j'attends | Autre mode actif (aucun indicateur lumineux) | Cliquer sur l'encodeur jusqu'au mode voulu ; le mode 0 revient à chaque démarrage |

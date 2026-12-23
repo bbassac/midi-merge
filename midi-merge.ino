@@ -8,7 +8,7 @@
 //
 //  Composants et messages générés :
 //    Potentiomètres A0-A3 ........ CC 20 à 23
-//    Joystick X (A4) ............. pitch bend (±2 demi-tons si le synthé est à ±2)
+//    Joystick X (A4) ............. pitch bend (±2 demi-tons si le synthé est à ±2), sur toutes les notes du canal : clavier, notes seules et accords des boutons
 //    Joystick Y (A5) ............. CC 1 (modulation), centre -> haut uniquement
 //    Joystick clic (D13) ......... CC 110 (127 appuyé / 0 relâché)
 //    Encodeur CLK/DT (D2/D3) ..... CC 30, valeur absolue 0-127
@@ -63,7 +63,8 @@ const int POT_END_ZONE = 12;       // en butée, raw <= 12 vaut 0 et raw >= 1011
 // ---------- Joystick ----------
 const int  JOY_DEADZONE = 25;      // zone morte autour du centre (sur 0-1023) : évite que le bruit ou un léger décalage au repos génère du bend
 const int  JOY_MARGIN   = 40;      // butée atteinte un peu avant la fin de course mécanique, pour atteindre les valeurs extrêmes
-const bool INVERT_Y     = false;   // passer à true si "haut" ne donne pas de modulation
+const bool INVERT_X     = true;    // true : gauche/droite inversés (montage actuel) ; false : sens d'origine
+const bool INVERT_Y     = true;   // passer à true si "haut" ne donne pas de modulation
 
 // Canal MIDI utilisé pour tous les messages des composants (1-16, comme attend la bibliothèque).
 // Mis à jour à chaque note du clavier : les contrôles suivent ainsi le canal du clavier.
@@ -74,6 +75,8 @@ int16_t potRaw[4]; uint8_t potVal[4];   // potRaw : dernière mesure retenue (0-
 // joyXCenter/joyYCenter : position de repos mesurée au démarrage (pas de calibrage fixe).
 // joyXLast : dernier pitch bend envoyé (-8192..8191) ; joyYLast : dernier CC de modulation envoyé (0..127).
 int16_t joyXCenter, joyYCenter, joyXLast = 0, joyYLast = 0;
+// Dernier pitch bend réellement envoyé sur chaque canal (index 1-16) : permet de savoir où il faut le renvoyer ou le remettre à 0.
+int16_t bendSent[17];
 // btnState : dernier état lu (HIGH = relâché, car pull-up) ; btnChan : canal du Note On en cours, pour y renvoyer le Note Off ;
 // btnMode : mode actif quand le bouton a été appuyé, pour éteindre exactement les notes qu'il a allumées.
 uint8_t btnState[8], btnChan[8], btnMode[8], joySwState = HIGH, encSwState = HIGH;
@@ -91,8 +94,10 @@ uint8_t step = 0;             // voie analogique lue au prochain tour de loop() 
 
 // Appelés par la bibliothèque pour chaque note reçue du clavier (jamais pour nos propres envois).
 // Ils ne servent qu'à suivre le canal ; la recopie vers la sortie est faite par le Thru.
-void handleNoteOn(byte ch, byte, byte)  { channel = ch; }
-void handleNoteOff(byte ch, byte, byte) { channel = ch; }
+// Si le clavier change de canal, le pitch bend du joystick doit suivre (voir syncBend).
+void followChannel(byte ch) { if (ch != channel) { channel = ch; syncBend(); } }
+void handleNoteOn(byte ch, byte, byte)  { followChannel(ch); }
+void handleNoteOff(byte ch, byte, byte) { followChannel(ch); }
 
 void setup() {
   // Pull-up internes : un bouton relié à GND lit LOW quand il est appuyé, sans résistance externe.
@@ -159,25 +164,48 @@ void readPot(uint8_t i) {
   if (v != potVal[i]) { potVal[i] = v; MIDI.sendControlChange(POT_CC[i], v, channel); }
 }
 
+// Canaux sur lesquels au moins un bouton est actuellement enfoncé (bit n-1 = canal n).
+uint16_t heldChannels() {
+  uint16_t m = 0;
+  for (uint8_t i = 0; i < 8; i++) if (btnState[i] == LOW) m |= 1u << (btnChan[i] - 1);
+  return m;
+}
+
+// Le pitch bend est un message de CANAL : il agit sur toutes les notes qui sonnent sur ce canal
+// (clavier, notes seules ou accords des boutons), sans distinction. Cette fonction aligne le bend
+// du joystick sur les canaux concernés : le canal courant (celui du clavier) et celui de chaque
+// bouton tenu, qui peut différer si le clavier a changé de canal depuis l'appui. Un canal qui n'est
+// plus concerné est remis à 0, pour ne pas rester "tordu" quand le joystick revient au centre.
+void syncBend() {
+  uint16_t wanted = (1u << (channel - 1)) | heldChannels();
+  for (uint8_t ch = 1; ch <= 16; ch++) {
+    int16_t target = (wanted & (1u << (ch - 1))) ? joyXLast : 0;
+    if (bendSent[ch] != target) { bendSent[ch] = target; MIDI.sendPitchBend(target, ch); }
+  }
+}
+
 // X : pitch bend progressif, 0 au centre, -8192 à gauche, +8191 à droite
-// (= -2 / +2 demi-tons si le synthé est réglé sur la plage standard de ±2)
+// (= -2 / +2 demi-tons si le synthé est réglé sur la plage standard de ±2).
+// INVERT_X échange gauche et droite ; la course utile de chaque côté est calculée séparément,
+// pour atteindre ±8192 même si le centre au repos n'est pas à 512.
 void readJoyX() {
-  int dx = readAnalog(JOY_X) - joyXCenter;          // écart au centre mesuré au démarrage
-  dx = -dx; //Inversion gauche droite
+  int raw = readAnalog(JOY_X);
+  int dx = INVERT_X ? joyXCenter - raw : raw - joyXCenter;                    // positif = côté "+" (bend vers le haut)
+  int spanPos = (INVERT_X ? joyXCenter : 1023 - joyXCenter) - JOY_DEADZONE - JOY_MARGIN;   // course utile côté +
+  int spanNeg = (INVERT_X ? 1023 - joyXCenter : joyXCenter) - JOY_DEADZONE - JOY_MARGIN;   // course utile côté -
+  if (spanPos < 1) spanPos = 1;                                               // évite une division par zéro dans map()
+  if (spanNeg < 1) spanNeg = 1;
   int bend = 0;
   // On retranche la zone morte avant la conversion, pour que la réponse démarre à 0 (sans saut) à sa sortie.
-  // Le centre n'est pas forcément à 512 : chaque côté est converti sur sa propre course.
-  if (dx > JOY_DEADZONE)
-    bend = map(dx - JOY_DEADZONE, 0, (1023 - joyXCenter) - JOY_DEADZONE - JOY_MARGIN, 0, 8191);
-  else if (dx < -JOY_DEADZONE)
-    bend = map(dx + JOY_DEADZONE, 0, -(joyXCenter - JOY_DEADZONE - JOY_MARGIN), 0, -8192);
+  if (dx > JOY_DEADZONE)       bend = map(dx - JOY_DEADZONE, 0, spanPos, 0, 8191);
+  else if (dx < -JOY_DEADZONE) bend = map(dx + JOY_DEADZONE, 0, -spanNeg, 0, -8192);
   bend = constrain(bend, -8192, 8191);              // map() ne borne pas : le joystick peut dépasser la butée prévue
   // On envoie si le bend a bougé d'au moins 48 (évite le bruit), mais toujours au retour
   // exact au centre (0) et aux butées, pour ne jamais rester bloqué à une valeur proche.
   bool edge = (bend == 0 || bend == 8191 || bend == -8192) && bend != joyXLast;
   if (edge || abs(bend - joyXLast) >= 48) {
     joyXLast = bend;
-    MIDI.sendPitchBend(bend, channel);
+    syncBend();
   }
 }
 
@@ -263,5 +291,6 @@ void readButtons() {
         if (noteCount[n] > 0 && --noteCount[n] == 0) MIDI.sendNoteOff(n, 0, btnChan[i]);   // dernier bouton à la tenir
       }
     }
+    syncBend();   // la liste des canaux tenus a changé : aligne le pitch bend (après les Note On / Note Off)
   }
 }
